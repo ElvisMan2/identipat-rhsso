@@ -1,0 +1,41 @@
+<main>
+  <header>
+    <p class="eyebrow">PRUEBA DE CONCEPTO · LOCAL</p>
+    <h1>Identipat POC</h1>
+    <p>Registro, acceso y perfil personal.</p>
+    @if (auth.profile()) { <a routerLink="/perfil">Volver a mi perfil</a> }
+  </header>
+  <p class="warning">El acceso STANDARD por DNI no verifica identidad. Usa solamente datos ficticios.</p>
+  @if (auth.notice()) { <p role="status" class="warning">{{ auth.notice() }}</p> }
+  @if (error()) { <p role="alert" class="error">{{ error() }}</p> }
+  @if (success()) { <p role="status" class="success">{{ success() }}</p> }
+  <div class="cards">
+    <section class="card">
+      <h2>Iniciar sesion STANDARD</h2>
+      <p>Sin contrasena. Ejemplo: user123, DNI <strong>22222222</strong>.</p>
+      <form [formGroup]="standardForm" (ngSubmit)="loginStandard()">
+        <label>DNI <input formControlName="dni" inputmode="numeric" maxlength="8" required /></label>
+        <button [disabled]="busy()">Entrar con DNI</button>
+      </form>
+      <hr />
+      <h2>Iniciar sesion ADMIN</h2>
+      <p>Ejemplo: <strong>admin</strong> / <strong>admin123</strong>. DNI: 11111111.</p>
+      <form [formGroup]="adminForm" (ngSubmit)="loginAdmin()">
+        <label>Usuario o DNI <input formControlName="username" autocomplete="username" maxlength="40" required /></label>
+        <label>Contrasena <input type="password" formControlName="password" autocomplete="current-password" maxlength="72" required /></label>
+        <button [disabled]="busy()">Entrar como ADMIN</button>
+      </form>
+    </section>
+    <section class="card">
+      <h2>Registrar usuario STANDARD</h2>
+      <p>No se crea contrasena. Todos los campos salvo correo y telefono son obligatorios.</p>
+      <form [formGroup]="registerForm" (ngSubmit)="register()">
+        <label>Usuario <input formControlName="username" autocomplete="username" maxlength="40" required /></label>
+        <label>DNI <input formControlName="dni" inputmode="numeric" maxlength="8" required /></label>
+        <app-personal-fields [form]="registerForm.controls.personal" />
+        <button [disabled]="busy()">Registrarme</button>
+      </form>
+    </section>
+  </div>
+  @if (busy()) { <p role="status">Procesando...</p> }
+</main>

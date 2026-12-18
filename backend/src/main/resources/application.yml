@@ -1,0 +1,27 @@
+server:
+  address: 127.0.0.1
+  port: ${SERVER_PORT:8083}
+
+spring:
+  application:
+    name: identipat-poc
+  datasource:
+    url: ${DB_URL:jdbc:h2:file:./data/identipat-poc}
+    username: sa
+    password: ${DB_PASSWORD:}
+    driver-class-name: org.h2.Driver
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: update
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+
+app:
+  # Claves publicas de demostracion: exclusivamente para pruebas locales.
+  jwt-secret: ${JWT_SECRET:identipat-poc-public-demo-jwt-key-not-for-production}
+  session-pepper: ${SESSION_PEPPER:identipat-poc-public-demo-session-pepper-not-for-production}
+  session-duration: PT1H
+  cookie-secure: false
+  allowed-origin: http://localhost:4201

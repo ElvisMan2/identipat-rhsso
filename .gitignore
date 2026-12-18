@@ -25,6 +25,8 @@ frontend/tmp/
 frontend/bazel-out/
 coverage/
 *.tsbuildinfo
+# Build Angular copiado por el lanzador al backend
+/backend/src/main/resources/public/
 
 # Registros de herramientas
 npm-debug.log*

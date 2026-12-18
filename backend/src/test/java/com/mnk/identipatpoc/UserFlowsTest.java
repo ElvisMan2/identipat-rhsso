@@ -1,0 +1,322 @@
+package com.mnk.identipatpoc;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mnk.identipatpoc.auth.SessionService;
+import com.mnk.identipatpoc.auth.StandardSessionRepository;
+import com.mnk.identipatpoc.user.SeedUsers;
+import com.mnk.identipatpoc.user.UserRepository;
+import jakarta.servlet.http.Cookie;
+import java.time.*;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.DefaultApplicationArguments;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.http.MediaType;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:h2:mem:flows;DB_CLOSE_DELAY=-1",
+        "app.jwt-secret=test-signing-key-with-at-least-32-bytes",
+        "app.session-pepper=test-session-pepper-with-at-least-32-bytes"
+})
+@AutoConfigureMockMvc
+class UserFlowsTest {
+    @Autowired MockMvc mvc;
+    @Autowired ObjectMapper mapper;
+    @Autowired UserRepository users;
+    @Autowired StandardSessionRepository sessions;
+    @Autowired SeedUsers seeds;
+    @Autowired PasswordEncoder passwords;
+    @Autowired MutableClock clock;
+
+    @TestConfiguration
+    static class TimeConfig {
+        @Bean @Primary
+        MutableClock testClock() { return new MutableClock(); }
+    }
+
+    static class MutableClock extends Clock {
+        private final AtomicReference<Instant> now = new AtomicReference<>();
+        @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+        @Override public Clock withZone(ZoneId zone) { return this; }
+        @Override public Instant instant() { return now.get(); }
+    }
+
+    @BeforeEach
+    void reset() {
+        clock.now.set(Instant.parse("2026-12-18T12:00:00Z"));
+        sessions.deleteAll();
+        users.deleteAll();
+        seeds.run(new DefaultApplicationArguments());
+    }
+
+    @Test
+    void publicRegistrationCreatesOnlyStandardWithoutPasswordAndRejectsDuplicates() throws Exception {
+        mvc.perform(json(post("/api/auth/register").with(csrf()), registration("demo123", "33333333")))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.role").value("STANDARD"))
+                .andExpect(jsonPath("$.password").doesNotExist())
+                .andExpect(jsonPath("$.passwordHash").doesNotExist());
+        assertThat(users.findByDni("33333333").orElseThrow().getPasswordHash()).isNull();
+        mvc.perform(json(post("/api/auth/register").with(csrf()), registration("other123", "33333333")))
+                .andExpect(status().isConflict());
+        mvc.perform(json(post("/api/auth/register").with(csrf()), registration("demo123", "44444444")))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void registrationRejectsPrivilegeFieldsAndInvalidPersonalData() throws Exception {
+        var body = new java.util.HashMap<>(registration("demo123", "33333333"));
+        body.put("role", "ADMIN");
+        mvc.perform(json(post("/api/auth/register").with(csrf()), body)).andExpect(status().isBadRequest());
+        body.remove("role");
+        body.put("password", "secret123");
+        mvc.perform(json(post("/api/auth/register").with(csrf()), body)).andExpect(status().isBadRequest());
+        body.remove("password");
+        body.put("dni", "user123");
+        body.put("firstName", " ");
+        body.put("email", "not-an-email");
+        mvc.perform(json(post("/api/auth/register").with(csrf()), body))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errors").isArray());
+        assertThat(users.count()).isEqualTo(2);
+    }
+
+    @Test
+    void realCsrfBootstrapIsRequiredForCookieMutations() throws Exception {
+        var result = mvc.perform(get("/api/auth/csrf")).andExpect(status().isOk()).andReturn();
+        JsonNode body = mapper.readTree(result.getResponse().getContentAsString());
+        Cookie xsrf = result.getResponse().getCookie("XSRF-TOKEN");
+        assertThat(xsrf).isNotNull();
+        mvc.perform(json(post("/api/auth/standard/login"), Map.of("dni", "22222222")))
+                .andExpect(status().isForbidden());
+        mvc.perform(json(post("/api/auth/standard/login").cookie(xsrf).header("X-XSRF-TOKEN", "wrong"),
+                Map.of("dni", "22222222"))).andExpect(status().isForbidden());
+        var login = mvc.perform(json(post("/api/auth/standard/login").cookie(xsrf)
+                        .header(body.get("headerName").asText(), body.get("token").asText()),
+                Map.of("dni", "22222222"))).andExpect(status().isCreated()).andReturn();
+        Cookie session = login.getResponse().getCookie(SessionService.COOKIE_NAME);
+        mvc.perform(json(put("/api/profile").cookie(session), profile("Cambio")))
+                .andExpect(status().isForbidden());
+        mvc.perform(json(put("/api/profile").cookie(session, xsrf)
+                .header("X-XSRF-TOKEN", body.get("token").asText()), profile("Cambio")))
+                .andExpect(status().isOk());
+        mvc.perform(json(post("/api/auth/register"), registration("demo123", "33333333")))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void adminUsesPasswordAndJwtAndAcceptsUsernameOrDni() throws Exception {
+        String token = adminToken("admin", "admin123");
+        mvc.perform(get("/api/profile").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.dni").value("11111111"))
+                .andExpect(jsonPath("$.role").value("ADMIN"));
+        assertThat(adminToken("11111111", "admin123")).isNotBlank();
+        mvc.perform(json(post("/api/auth/admin/login"), Map.of("username", "admin", "password", "wrong")))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(json(post("/api/auth/admin/login"), Map.of("username", "user123", "password", "admin123")))
+                .andExpect(status().isUnauthorized());
+        assertThat(passwords.matches("admin123", users.findByUsername("admin").orElseThrow().getPasswordHash())).isTrue();
+    }
+
+    @Test
+    void standardUsesCookieNotJwtAndCannotUseAdminDni() throws Exception {
+        Cookie session = standardCookie("22222222");
+        assertThat(session.isHttpOnly()).isTrue();
+        assertThat(session.getPath()).isEqualTo("/api");
+        mvc.perform(get("/api/profile").cookie(session))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.username").value("user123"));
+        for (String dni : new String[]{"11111111", "99999999"}) {
+            mvc.perform(json(post("/api/auth/standard/login").with(csrf()), Map.of("dni", dni)))
+                    .andExpect(status().isUnauthorized());
+        }
+        mvc.perform(json(post("/api/auth/standard/login").with(csrf()), Map.of("dni", "user123")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(put("/api/admin/profile/password").cookie(session).contentType(MediaType.APPLICATION_JSON)
+                .content("{}")).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void profilesAreIsolatedAndImmutableIdentityFieldsAreRejected() throws Exception {
+        mvc.perform(json(post("/api/auth/register").with(csrf()), registration("another", "33333333")))
+                .andExpect(status().isCreated());
+        Cookie first = standardCookie("22222222");
+        Cookie second = standardCookie("33333333");
+        mvc.perform(json(put("/api/profile").cookie(first).with(csrf()), profile("Primero")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.firstName").value("Primero"));
+        mvc.perform(get("/api/profile").cookie(second)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.firstName").value("Demo"));
+        for (String field : new String[]{"dni", "username", "role", "password", "userId"}) {
+            var body = new java.util.HashMap<String, Object>(profile("Intruso"));
+            body.put(field, "33333333");
+            mvc.perform(json(put("/api/profile").cookie(first).with(csrf()), body))
+                    .andExpect(status().isBadRequest());
+        }
+        mvc.perform(get("/api/profile").cookie(first)).andExpect(jsonPath("$.firstName").value("Primero"));
+    }
+
+    @Test
+    void invalidAndExpiredCredentialsDoNotExposeProfilesOrFallBackToCookie() throws Exception {
+        mvc.perform(get("/api/profile")).andExpect(status().isUnauthorized());
+        Cookie session = standardCookie("22222222");
+        String token = adminToken("admin", "admin123");
+        mvc.perform(get("/api/profile").cookie(session).header("Authorization", "Bearer invalid"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/profile").cookie(new Cookie(SessionService.COOKIE_NAME, "invalid")))
+                .andExpect(status().isUnauthorized());
+        clock.now.updateAndGet(time -> time.plus(Duration.ofHours(1)));
+        mvc.perform(get("/api/profile").cookie(session)).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/profile").header("Authorization", "Bearer " + token))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void standardLogoutAndRotationRevokePreviousCookies() throws Exception {
+        Cookie first = standardCookie("22222222");
+        var rotated = mvc.perform(json(post("/api/auth/standard/login").cookie(first).with(csrf()),
+                Map.of("dni", "22222222"))).andExpect(status().isCreated()).andReturn();
+        Cookie second = rotated.getResponse().getCookie(SessionService.COOKIE_NAME);
+        mvc.perform(get("/api/profile").cookie(first)).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/auth/standard/logout").cookie(second).with(csrf()))
+                .andExpect(status().isNoContent()).andExpect(cookie().maxAge(SessionService.COOKIE_NAME, 0));
+        mvc.perform(get("/api/profile").cookie(second)).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void publicLoginIgnoresStaleCredentialsAndAdminLoginRevokesBrowserStandardSession() throws Exception {
+        Cookie standard = standardCookie("22222222");
+        mvc.perform(json(post("/api/auth/admin/login").cookie(standard)
+                        .header("Authorization", "Bearer stale-token"),
+                Map.of("username", "admin", "password", "admin123")))
+                .andExpect(status().isOk()).andExpect(cookie().maxAge(SessionService.COOKIE_NAME, 0));
+        mvc.perform(get("/api/profile").cookie(standard)).andExpect(status().isUnauthorized());
+        mvc.perform(json(post("/api/auth/register").cookie(standard).with(csrf())
+                        .header("Authorization", "Bearer stale-token"), registration("demo123", "33333333")))
+                .andExpect(status().isCreated());
+        mvc.perform(json(post("/api/auth/standard/login").cookie(standard).with(csrf()),
+                Map.of("dni", "22222222"))).andExpect(status().isCreated());
+    }
+
+    @Test
+    void passwordChangeRequiresCurrentPasswordAndRevokesAllOldJwt() throws Exception {
+        String token = adminToken("admin", "admin123");
+        String anotherToken = adminToken("admin", "admin123");
+        var endpoint = "/api/admin/profile/password";
+        mvc.perform(json(put(endpoint).header("Authorization", "Bearer " + token),
+                Map.of("currentPassword", "wrong", "newPassword", "newpass123", "confirmation", "newpass123")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(json(put(endpoint).header("Authorization", "Bearer " + token),
+                Map.of("currentPassword", "admin123", "newPassword", "newpass123", "confirmation", "different")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(json(put(endpoint).header("Authorization", "Bearer " + token),
+                Map.of("currentPassword", "admin123", "newPassword", "newpass123", "confirmation", "newpass123")))
+                .andExpect(status().isNoContent());
+        for (String old : new String[]{token, anotherToken}) {
+            mvc.perform(get("/api/profile").header("Authorization", "Bearer " + old))
+                    .andExpect(status().isUnauthorized());
+        }
+        mvc.perform(json(post("/api/auth/admin/login"), Map.of("username", "admin", "password", "admin123")))
+                .andExpect(status().isUnauthorized());
+        assertThat(adminToken("admin", "newpass123")).isNotBlank();
+    }
+
+    @Test
+    void passwordByteLimitsApplyToUnicodeAndBcryptUpperBound() throws Exception {
+        String token = adminToken("admin", "admin123");
+        for (String password : new String[]{"short", "a".repeat(73), "\u00e9".repeat(37)}) {
+            mvc.perform(json(put("/api/admin/profile/password").header("Authorization", "Bearer " + token),
+                    Map.of("currentPassword", "admin123", "newPassword", password, "confirmation", password)))
+                    .andExpect(status().isBadRequest());
+        }
+        String unicode = "\u00e9".repeat(4);
+        mvc.perform(json(put("/api/admin/profile/password").header("Authorization", "Bearer " + token),
+                Map.of("currentPassword", "admin123", "newPassword", unicode, "confirmation", unicode)))
+                .andExpect(status().isNoContent());
+        assertThat(adminToken("admin", unicode)).isNotBlank();
+    }
+
+    @Test
+    void adminCanEditProfileAndLogoutRevokesTokens() throws Exception {
+        String token = adminToken("admin", "admin123");
+        mvc.perform(json(put("/api/profile").header("Authorization", "Bearer " + token), profile("Admin Editado")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.firstName").value("Admin Editado"));
+        mvc.perform(post("/api/auth/admin/logout").header("Authorization", "Bearer " + token))
+                .andExpect(status().isNoContent());
+        mvc.perform(get("/api/profile").header("Authorization", "Bearer " + token))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void seedsDoNotResetUpdatedProfilesOrPasswords() throws Exception {
+        String token = adminToken("admin", "admin123");
+        mvc.perform(json(put("/api/profile").header("Authorization", "Bearer " + token), profile("Persistido")))
+                .andExpect(status().isOk());
+        mvc.perform(json(put("/api/admin/profile/password").header("Authorization", "Bearer " + token),
+                Map.of("currentPassword", "admin123", "newPassword", "newpass123", "confirmation", "newpass123")))
+                .andExpect(status().isNoContent());
+        seeds.run(new DefaultApplicationArguments());
+        assertThat(users.count()).isEqualTo(2);
+        assertThat(users.findByUsername("admin").orElseThrow().getFirstName()).isEqualTo("Persistido");
+        assertThat(adminToken("admin", "newpass123")).isNotBlank();
+    }
+
+    private String adminToken(String username, String password) throws Exception {
+        MvcResult result = mvc.perform(json(post("/api/auth/admin/login"),
+                Map.of("username", username, "password", password)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.tokenType").value("Bearer")).andReturn();
+        return mapper.readTree(result.getResponse().getContentAsString()).get("accessToken").asText();
+    }
+
+    private Cookie standardCookie(String dni) throws Exception {
+        var result = mvc.perform(json(post("/api/auth/standard/login").with(csrf()), Map.of("dni", dni)))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.accessToken").doesNotExist()).andReturn();
+        Cookie cookie = result.getResponse().getCookie(SessionService.COOKIE_NAME);
+        assertThat(cookie).isNotNull();
+        return cookie;
+    }
+
+    private MockHttpServletRequestBuilder json(MockHttpServletRequestBuilder request, Object body) throws Exception {
+        return request.contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(body));
+    }
+
+    private org.springframework.test.web.servlet.request.RequestPostProcessor csrf() throws Exception {
+        var result = mvc.perform(get("/api/auth/csrf")).andExpect(status().isOk()).andReturn();
+        var body = mapper.readTree(result.getResponse().getContentAsString());
+        Cookie cookie = result.getResponse().getCookie("XSRF-TOKEN");
+        assertThat(cookie).isNotNull();
+        return request -> {
+            var cookies = new java.util.ArrayList<Cookie>();
+            if (request.getCookies() != null) {
+                cookies.addAll(java.util.Arrays.asList(request.getCookies()));
+            }
+            cookies.add(cookie);
+            request.setCookies(cookies.toArray(Cookie[]::new));
+            request.addHeader(body.get("headerName").asText(), body.get("token").asText());
+            return request;
+        };
+    }
+
+    private Map<String, String> registration(String username, String dni) {
+        var body = new java.util.HashMap<>(profile("Demo"));
+        body.put("username", username);
+        body.put("dni", dni);
+        return body;
+    }
+
+    private Map<String, String> profile(String firstName) {
+        return Map.of("firstName", firstName, "paternalLastName", "Apellido", "maternalLastName", "Segundo",
+                "email", "demo@example.com", "mobilePhone", "999888777");
+    }
+}
