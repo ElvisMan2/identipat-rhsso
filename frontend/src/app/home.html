@@ -1,15 +1,16 @@
 <main>
   <header>
     <p class="eyebrow">PRUEBA DE CONCEPTO · LOCAL</p>
-    <h1>Identipat POC</h1>
-    <p>Registro, acceso y perfil personal.</p>
+    <h1>{{ isRegistration ? 'Registro' : 'Iniciar sesion' }}</h1>
+    <p>{{ isRegistration ? 'Crea tu usuario STANDARD.' : 'Accede para ver tu perfil personal.' }}</p>
     @if (auth.profile()) { <a routerLink="/perfil">Volver a mi perfil</a> }
   </header>
   <p class="warning">El acceso STANDARD por DNI no verifica identidad. Usa solamente datos ficticios.</p>
   @if (auth.notice()) { <p role="status" class="warning">{{ auth.notice() }}</p> }
   @if (error()) { <p role="alert" class="error">{{ error() }}</p> }
   @if (success()) { <p role="status" class="success">{{ success() }}</p> }
-  <div class="cards">
+  <div class="auth-content">
+    @if (!isRegistration) {
     <section class="card">
       <h2>Iniciar sesion STANDARD</h2>
       <p>Sin contrasena. Ejemplo: user123, DNI <strong>22222222</strong>.</p>
@@ -25,7 +26,9 @@
         <label>Contrasena <input type="password" formControlName="password" autocomplete="current-password" maxlength="72" required /></label>
         <button [disabled]="busy()">Entrar como ADMIN</button>
       </form>
+      <p>No tienes una cuenta? <a routerLink="/registro">Registrate</a>.</p>
     </section>
+    } @else {
     <section class="card">
       <h2>Registrar usuario STANDARD</h2>
       <p>No se crea contrasena. Todos los campos salvo correo y telefono son obligatorios.</p>
@@ -35,7 +38,13 @@
         <app-personal-fields [form]="registerForm.controls.personal" />
         <button [disabled]="busy()">Registrarme</button>
       </form>
+      <p>
+        <a routerLink="/" [queryParams]="success() ? { dni: standardForm.controls.dni.value } : {}">
+          {{ success() ? 'Iniciar sesion con mi DNI' : 'Ya tengo una cuenta. Iniciar sesion' }}
+        </a>
+      </p>
     </section>
+    }
   </div>
   @if (busy()) { <p role="status">Procesando...</p> }
 </main>

@@ -45,7 +45,7 @@ public class SecurityConfig {
     }
 
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http, JwtService jwt, SessionService sessions,
+    SecurityFilterChain securityFilterChain(HttpSecurity http, JwtService jwt,
                                             ObjectMapper mapper,
                                             @Value("${app.allowed-origin}") String allowedOrigin,
                                             @Value("${app.cookie-secure}") boolean secure) throws Exception {
@@ -81,9 +81,9 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/admin/login",
                                 "/api/auth/standard/login").permitAll()
                         .requestMatchers("/api/admin/**", "/api/auth/admin/logout").hasRole("ADMIN")
-                        .requestMatchers("/api/auth/standard/logout").hasRole("STANDARD")
-                        .requestMatchers("/api/profile").authenticated()
-                        .requestMatchers(HttpMethod.GET, "/", "/perfil", "/index.html",
+                        // La capacidad STANDARD se valida en el resolver funcional, no en Spring Authentication.
+                        .requestMatchers("/api/auth/standard/logout", "/api/profile").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/", "/registro", "/perfil", "/index.html",
                                 "/*.js", "/*.css", "/favicon.ico", "/assets/**",
                                 "/*.png", "/*.svg", "/*.woff", "/*.woff2").permitAll()
                         .anyRequest().denyAll())
@@ -94,7 +94,7 @@ public class SecurityConfig {
                                 ApiErrors.write(mapper, response, 403, "Permiso insuficiente o CSRF invalido.")))
                 .httpBasic(config -> config.disable()).formLogin(config -> config.disable())
                 .logout(config -> config.disable())
-                .addFilterBefore(new AccessFilter(jwt, sessions, mapper), UsernamePasswordAuthenticationFilter.class);
+                .addFilterBefore(new AccessFilter(jwt, mapper), UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
 }

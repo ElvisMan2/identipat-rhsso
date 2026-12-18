@@ -26,7 +26,9 @@ public class User {
     private String email;
     @Column(length = 20)
     private String mobilePhone;
-    private long credentialVersion;
+    // Compatibilidad con H2 existente; no participa en la validacion de JWT.
+    @Column(name = "credential_version")
+    private long legacyCredentialVersion;
     @Version
     private long revision;
 
@@ -53,10 +55,8 @@ public class User {
 
     public void changePassword(String passwordHash) {
         this.passwordHash = passwordHash;
-        invalidateCredentials();
     }
 
-    public void invalidateCredentials() { credentialVersion++; }
     public Long getId() { return id; }
     public String getUsername() { return username; }
     public String getDni() { return dni; }
@@ -67,5 +67,4 @@ public class User {
     public String getMaternalLastName() { return maternalLastName; }
     public String getEmail() { return email; }
     public String getMobilePhone() { return mobilePhone; }
-    public long getCredentialVersion() { return credentialVersion; }
 }

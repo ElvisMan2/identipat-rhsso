@@ -56,9 +56,6 @@ public class UserService {
         user.changePassword(passwords.encode(request.newPassword()));
     }
 
-    @Transactional
-    public void logoutAdmin(Long id) { find(id).invalidateCredentials(); }
-
     private User find(Long id) {
         return users.findById(id).orElseThrow(() ->
                 new ApiException(HttpStatus.UNAUTHORIZED, "El usuario de la sesion ya no existe."));

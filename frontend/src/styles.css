@@ -1,11 +1,19 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: #f3f6fb; color: #17283f; font: 16px/1.5 system-ui, sans-serif; }
+.navbar { background: white; border-bottom: 1px solid #dce3ed; }
+.navbar-content { max-width: 1080px; margin: 0 auto; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.navbar-brand { font-weight: 700; text-decoration: none; }
+.navbar-links { display: flex; gap: 8px; flex-wrap: wrap; }
+.navbar-links a { padding: 8px 12px; border-radius: 8px; text-decoration: none; }
+.navbar-links a:hover, .navbar-links a.active { background: #e4ebf7; color: #234477; }
+.navbar-links a.active { font-weight: 700; }
 main { max-width: 1080px; margin: 0 auto; padding: 36px 20px; }
 h1 { margin: 0; font-size: 2.4rem; }
 h2 { margin: 0 0 12px; font-size: 1.25rem; }
 header { margin-bottom: 24px; }
 .eyebrow { color: #3455a0; font-size: .8rem; font-weight: 700; letter-spacing: .12em; }
 .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
+.auth-content { max-width: 640px; margin: 0 auto; }
 .card { background: white; border: 1px solid #dce3ed; border-radius: 16px; padding: 28px; }
 form, .fields { display: grid; gap: 16px; }
 label { display: grid; gap: 6px; font-weight: 600; }

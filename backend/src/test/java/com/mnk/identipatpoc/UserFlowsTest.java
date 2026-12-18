@@ -3,6 +3,9 @@ package com.mnk.identipatpoc;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mnk.identipatpoc.auth.SessionService;
+import com.mnk.identipatpoc.auth.AccessFilter;
+import com.mnk.identipatpoc.auth.JwtService;
+import com.mnk.identipatpoc.auth.ProfileAccessResolver;
 import com.mnk.identipatpoc.auth.StandardSessionRepository;
 import com.mnk.identipatpoc.user.SeedUsers;
 import com.mnk.identipatpoc.user.UserRepository;
@@ -20,6 +23,10 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -42,6 +49,9 @@ class UserFlowsTest {
     @Autowired SeedUsers seeds;
     @Autowired PasswordEncoder passwords;
     @Autowired MutableClock clock;
+    @Autowired JwtService jwt;
+    @Autowired ProfileAccessResolver access;
+    @Autowired JdbcTemplate jdbc;
 
     @TestConfiguration
     static class TimeConfig {
@@ -65,6 +75,12 @@ class UserFlowsTest {
     }
 
     @Test
+    void registrationPageIsPublicAndForwardsToFrontend() throws Exception {
+        mvc.perform(get("/registro")).andExpect(status().isOk())
+                .andExpect(forwardedUrl("/index.html"));
+    }
+
+    @Test
     void publicRegistrationCreatesOnlyStandardWithoutPasswordAndRejectsDuplicates() throws Exception {
         mvc.perform(json(post("/api/auth/register").with(csrf()), registration("demo123", "33333333")))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.role").value("STANDARD"))
@@ -75,6 +91,14 @@ class UserFlowsTest {
                 .andExpect(status().isConflict());
         mvc.perform(json(post("/api/auth/register").with(csrf()), registration("demo123", "44444444")))
                 .andExpect(status().isConflict());
+    }
+
+    @Test
+    void registrationRemainsCompatibleWithLegacyRequiredCredentialVersionColumn() throws Exception {
+        jdbc.execute("ALTER TABLE app_users ADD COLUMN IF NOT EXISTS credential_version BIGINT DEFAULT 0 NOT NULL");
+        jdbc.execute("ALTER TABLE app_users ALTER COLUMN credential_version DROP DEFAULT");
+        mvc.perform(json(post("/api/auth/register").with(csrf()), registration("legacydemo", "33333333")))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.role").value("STANDARD"));
     }
 
     @Test
@@ -145,7 +169,25 @@ class UserFlowsTest {
         mvc.perform(json(post("/api/auth/standard/login").with(csrf()), Map.of("dni", "user123")))
                 .andExpect(status().isBadRequest());
         mvc.perform(put("/api/admin/profile/password").cookie(session).contentType(MediaType.APPLICATION_JSON)
-                .content("{}")).andExpect(status().isForbidden());
+                .content("{}")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void standardCapabilityIsResolvedWithoutCreatingSpringAuthentication() throws Exception {
+        Cookie cookie = standardCookie("22222222");
+        var request = new MockHttpServletRequest("GET", "/api/profile");
+        request.setCookies(cookie);
+        SecurityContextHolder.clearContext();
+        try {
+            new AccessFilter(jwt, mapper).doFilter(request, new MockHttpServletResponse(), (req, res) -> {
+                assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+                var resolved = access.resolve(request, null);
+                assertThat(users.findById(resolved.userId()).orElseThrow().getDni()).isEqualTo("22222222");
+                assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+            });
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
     }
 
     @Test
@@ -192,6 +234,10 @@ class UserFlowsTest {
         mvc.perform(post("/api/auth/standard/logout").cookie(second).with(csrf()))
                 .andExpect(status().isNoContent()).andExpect(cookie().maxAge(SessionService.COOKIE_NAME, 0));
         mvc.perform(get("/api/profile").cookie(second)).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/auth/standard/logout").cookie(second).with(csrf()))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/auth/standard/logout").with(csrf()))
+                .andExpect(status().isUnauthorized());
     }
 
     @Test
@@ -210,7 +256,7 @@ class UserFlowsTest {
     }
 
     @Test
-    void passwordChangeRequiresCurrentPasswordAndRevokesAllOldJwt() throws Exception {
+    void passwordChangeRequiresCurrentPasswordButExistingJwtRemainValidUntilExpiration() throws Exception {
         String token = adminToken("admin", "admin123");
         String anotherToken = adminToken("admin", "admin123");
         var endpoint = "/api/admin/profile/password";
@@ -225,11 +271,16 @@ class UserFlowsTest {
                 .andExpect(status().isNoContent());
         for (String old : new String[]{token, anotherToken}) {
             mvc.perform(get("/api/profile").header("Authorization", "Bearer " + old))
-                    .andExpect(status().isUnauthorized());
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.role").value("ADMIN"));
         }
         mvc.perform(json(post("/api/auth/admin/login"), Map.of("username", "admin", "password", "admin123")))
                 .andExpect(status().isUnauthorized());
         assertThat(adminToken("admin", "newpass123")).isNotBlank();
+        clock.now.updateAndGet(time -> time.plus(Duration.ofHours(1)));
+        for (String old : new String[]{token, anotherToken}) {
+            mvc.perform(get("/api/profile").header("Authorization", "Bearer " + old))
+                    .andExpect(status().isUnauthorized());
+        }
     }
 
     @Test
@@ -248,12 +299,20 @@ class UserFlowsTest {
     }
 
     @Test
-    void adminCanEditProfileAndLogoutRevokesTokens() throws Exception {
+    void adminLogoutDoesNotRevokeJwtAndItsSubjectIsDniWithoutCredentialVersion() throws Exception {
         String token = adminToken("admin", "admin123");
+        JsonNode claims = mapper.readTree(java.util.Base64.getUrlDecoder().decode(token.split("\\.")[1]));
+        assertThat(claims.get("sub").asText()).isEqualTo("11111111");
+        assertThat(claims.has("version")).isFalse();
         mvc.perform(json(put("/api/profile").header("Authorization", "Bearer " + token), profile("Admin Editado")))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.firstName").value("Admin Editado"));
         mvc.perform(post("/api/auth/admin/logout").header("Authorization", "Bearer " + token))
                 .andExpect(status().isNoContent());
+        mvc.perform(get("/api/profile").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.firstName").value("Admin Editado"));
+        mvc.perform(post("/api/auth/standard/logout").header("Authorization", "Bearer " + token).with(csrf()))
+                .andExpect(status().isForbidden());
+        clock.now.updateAndGet(time -> time.plus(Duration.ofHours(1)));
         mvc.perform(get("/api/profile").header("Authorization", "Bearer " + token))
                 .andExpect(status().isUnauthorized());
     }

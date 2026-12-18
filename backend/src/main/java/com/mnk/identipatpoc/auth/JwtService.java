@@ -35,8 +35,7 @@ public class JwtService {
     public LoginResponse create(User user) {
         var now = clock.instant();
         var expiresAt = now.plus(duration);
-        String token = Jwts.builder().subject(user.getId().toString())
-                .claim("version", user.getCredentialVersion())
+        String token = Jwts.builder().subject(user.getDni())
                 .issuedAt(Date.from(now)).expiration(Date.from(expiresAt)).signWith(key).compact();
         return new LoginResponse("Bearer", token, expiresAt);
     }
@@ -47,14 +46,9 @@ public class JwtService {
         if (claims.getExpiration() == null || !claims.getExpiration().toInstant().isAfter(clock.instant())) {
             throw invalid();
         }
-        User user = users.findById(Long.parseLong(claims.getSubject()))
+        return users.findByDni(claims.getSubject())
                 .filter(found -> found.getRole() == Role.ADMIN)
                 .orElseThrow(JwtService::invalid);
-        Number version = claims.get("version", Number.class);
-        if (version == null || version.longValue() != user.getCredentialVersion()) {
-            throw invalid();
-        }
-        return user;
     }
 
     private static ApiException invalid() {

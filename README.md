@@ -20,7 +20,13 @@ locales indicadas arriba. Los scripts no cambian variables permanentes del siste
 
 ## Ejecutar
 
-Desde la raiz, ejecutar en una terminal PowerShell:
+Desde la raiz, compilar primero backend y frontend:
+
+```powershell
+powershell -NoProfile -File .\scripts\build-project-ps51.ps1
+```
+
+Luego iniciar el proyecto ya compilado:
 
 ```powershell
 powershell -NoProfile -File .\scripts\run-backend-dev-ps51.ps1
@@ -33,18 +39,22 @@ iniciado por el script. El backend sirve Angular y la API `/api`
 en el mismo origen; no se necesita `npm start` ni el servidor Angular en 4201.
 El backend escucha solo en `127.0.0.1:8083`.
 Los puertos son distintos de los habituales del proyecto guia.
-El unico script es autonomo y compatible con PowerShell 5.1.
-No carga archivos `.env`. Usa la configuracion de Spring y las variables del
-proceso, fija el perfil `dev`, verifica el puerto, compila Angular en production
-y copia `frontend\dist\frontend\browser` a `backend\src\main\resources\public`.
-Instala dependencias con `npm ci` si falta `node_modules`; despues de cambiar
-dependencias ejecutar `npm ci` manualmente. Ejecuta Maven clean antes de
-arrancar. Configura Java, Maven y Node directamente, sin scripts auxiliares.
-No detiene procesos que ocupen el puerto ni borra datos H2. No requiere
-Docker ni servicios de IA. La carpeta `public` del backend es exclusivamente
-salida generada, se reemplaza en cada ejecucion y esta ignorada por Git:
-no colocar fuentes ni archivos manuales alli.
-Al cambiar Angular, volver a ejecutar el script para recompilar.
+Los dos scripts son autonomos y compatibles con PowerShell 5.1; no cargan `.env`.
+- `build-project-ps51.ps1`: configura Java/Maven/Node, compila Angular en production,
+  copia `frontend\dist\frontend\browser` a `backend\src\main\resources\public`
+  y ejecuta `Maven clean package`, incluyendo pruebas backend. Genera
+  `backend\target\identipat-poc-0.0.1-SNAPSHOT.jar` con Angular dentro.
+  Instala dependencias con `npm ci` si falta `node_modules`; despues de cambiar
+  dependencias ejecutar `npm ci` manualmente.
+- `run-backend-dev-ps51.ps1`: requiere solo Java y el JAR generado; fija el perfil
+  `dev`, verifica el puerto y ejecuta `java -jar`. No compila, copia ni limpia
+  archivos. Si falta el JAR, informa que hay que compilar primero.
+
+No detienen procesos ajenos ni borran datos H2. No requieren Docker ni servicios
+de IA. La carpeta `public` del backend es exclusivamente salida generada,
+se reemplaza al compilar y esta ignorada por Git: no colocar fuentes manuales alli.
+Al cambiar backend o frontend, volver a compilar y reiniciar. Para reinicios
+sin cambios basta el script de arranque.
 Si se cambia `SERVER_PORT`, el navegador se abre en ese puerto; la API relativa
 `/api` no requiere modificar el frontend.
 La ruta `/perfil` tambien sirve el index Angular para permitir recargas.
@@ -94,6 +104,10 @@ confirmacion de la nueva (8 a 72 bytes UTF-8, limite BCrypt).
 - STANDARD: cookie HttpOnly `POC_STANDARD_SESSION`, SameSite=Lax, con token opaco
   aleatorio y sesion server-side en H2; el token se almacena protegido con HMAC.
   No usa JWT. Vence una hora despues de crearla, sin renovacion automatica.
+- STANDARD no crea Spring Authentication. El resolver funcional
+  `ProfileAccessResolver` valida la cookie y obtiene el usuario para consultar o
+  editar su propio perfil y cerrar sesion. Esas rutas permiten pasar por la cadena
+  Spring, pero no acceder a datos sin una capacidad valida.
 - Conocer un DNI permite abrir una sesion STANDARD: **esto no verifica identidad**.
   Usar exclusivamente datos ficticios, nunca datos personales reales sensibles.
   A diferencia de la guia, este POC permite editar un perfil STANDARD para probar
@@ -105,8 +119,11 @@ confirmacion de la nueva (8 a 72 bytes UTF-8, limite BCrypt).
   cookie `XSRF-TOKEN`. La cookie CSRF no es una credencial.
 - Si llega Authorization, solo se considera ese Bearer: un token invalido nunca
   recurre a una cookie STANDARD como alternativa.
-- Cambiar contrasena o cerrar sesion ADMIN invalida **todos** los JWT anteriores
-  de esa cuenta. Logout STANDARD revoca la sesion y borra su cookie; un nuevo
+- ADMIN usa JWT stateless con DNI como subject, sin version de credenciales ni
+  lista de revocacion, como la guia. Cerrar sesion elimina el token del cliente;
+  cambiar contrasena vuelve al login en ese navegador, pero los JWT ya emitidos
+  siguen siendo validos hasta su vencimiento. La contrasena anterior deja de
+  servir para obtener nuevos JWT. Logout STANDARD revoca la sesion y borra su cookie; un nuevo
   login STANDARD rota/revoca la sesion anterior de ese navegador.
 - Un login ADMIN exitoso tambien cierra la sesion STANDARD del navegador para
   evitar que reaparezca al quitar el JWT.
@@ -219,3 +236,6 @@ sesiones invalidas/vencidas, aislamiento entre STANDARD, limites UTF-8 de BCrypt
 revocacion, logout y semillas idempotentes. Para comprobar persistencia manual:
 editar un perfil o la contrasena, detener el backend con Ctrl+C, volver a iniciarlo
 y verificar que conserva los cambios.
+
+La revocacion probada corresponde a sesiones STANDARD. Para ADMIN se verifica
+que un JWT emitido sigue valido tras logout o cambio de contrasena, hasta vencer.

@@ -19,12 +19,10 @@ import org.springframework.web.util.UrlPathHelper;
 
 public class AccessFilter extends OncePerRequestFilter {
     private final JwtService jwt;
-    private final SessionService sessions;
     private final ObjectMapper mapper;
 
-    public AccessFilter(JwtService jwt, SessionService sessions, ObjectMapper mapper) {
+    public AccessFilter(JwtService jwt, ObjectMapper mapper) {
         this.jwt = jwt;
-        this.sessions = sessions;
         this.mapper = mapper;
     }
 
@@ -40,18 +38,12 @@ public class AccessFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
         String authorization = request.getHeader("Authorization");
-        String cookie = sessions.readToken(request);
-        if (authorization != null || cookie != null) {
+        if (authorization != null) {
             try {
-                User user;
-                if (authorization != null) {
-                    if (!authorization.startsWith("Bearer ")) {
-                        throw new ApiException(org.springframework.http.HttpStatus.UNAUTHORIZED, "Bearer requerido.");
-                    }
-                    user = jwt.resolve(authorization.substring(7));
-                } else {
-                    user = sessions.resolve(cookie);
+                if (!authorization.startsWith("Bearer ")) {
+                    throw new ApiException(org.springframework.http.HttpStatus.UNAUTHORIZED, "Bearer requerido.");
                 }
+                User user = jwt.resolve(authorization.substring(7));
                 var authentication = new UsernamePasswordAuthenticationToken(
                         AccessPrincipal.of(user), null,
                         List.of(new SimpleGrantedAuthority("ROLE_" + user.getRole().name())));

@@ -1,7 +1,7 @@
 package com.mnk.identipatpoc.web;
 
-import com.mnk.identipatpoc.auth.AccessPrincipal;
 import com.mnk.identipatpoc.auth.JwtService;
+import com.mnk.identipatpoc.auth.ProfileAccessResolver;
 import com.mnk.identipatpoc.auth.SessionService;
 import com.mnk.identipatpoc.user.UserRepository;
 import com.mnk.identipatpoc.user.UserService;
@@ -14,7 +14,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.AuthenticationException;
-import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.*;
 
@@ -26,14 +25,17 @@ public class AuthController {
     private final AuthenticationManager authentication;
     private final JwtService jwt;
     private final SessionService sessions;
+    private final ProfileAccessResolver access;
 
     public AuthController(UserService userService, UserRepository users,
-                          AuthenticationManager authentication, JwtService jwt, SessionService sessions) {
+                          AuthenticationManager authentication, JwtService jwt, SessionService sessions,
+                          ProfileAccessResolver access) {
         this.userService = userService;
         this.users = users;
         this.authentication = authentication;
         this.jwt = jwt;
         this.sessions = sessions;
+        this.access = access;
     }
 
     @GetMapping("/csrf")
@@ -73,13 +75,14 @@ public class AuthController {
 
     @PostMapping("/admin/logout")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void adminLogout(@AuthenticationPrincipal AccessPrincipal principal) {
-        userService.logoutAdmin(principal.userId());
+    public void adminLogout() {
+        // JWT stateless: el cliente elimina el token; el servidor no lo revoca.
     }
 
     @PostMapping("/standard/logout")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void standardLogout(HttpServletRequest request, HttpServletResponse response) {
+        access.resolveStandard(request);
         sessions.close(request, response);
     }
 }

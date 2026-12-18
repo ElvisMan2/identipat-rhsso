@@ -4,26 +4,19 @@ if (Test-Path Variable:\PSNativeCommandUseErrorActionPreference) {
 }
 
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$backendPom = Join-Path $repoRoot 'backend\pom.xml'
+$backendDir = Join-Path $repoRoot 'backend'
+$backendJar = Join-Path $backendDir 'target\identipat-poc-0.0.1-SNAPSHOT.jar'
 Write-Host 'IDENTIPAT POC - Backend DEV (PowerShell 5.1)'
 
-if (-not (Test-Path -LiteralPath $backendPom -PathType Leaf)) {
-    throw 'No se encontro backend\pom.xml.'
+if (-not (Test-Path -LiteralPath $backendJar -PathType Leaf)) {
+    throw 'No se encontro el JAR. Ejecuta primero scripts\build-project-ps51.ps1.'
 }
 $javaHome = 'D:\Elvis\JDKs\jdk-21.0.1.12-hotspot'
-$mavenHome = 'D:\Elvis\MAVEN\apache-maven-3.9.11'
-$nodeHome = 'D:\Elvis\node-v24.8.0-win-x64'
-$frontendDir = Join-Path $repoRoot 'frontend'
-$frontendBrowserDir = Join-Path $frontendDir 'dist\frontend\browser'
-$publicDir = Join-Path $repoRoot 'backend\src\main\resources\public'
-foreach ($file in @("$javaHome\bin\java.exe", "$mavenHome\bin\mvn.cmd", "$nodeHome\npm.cmd",
-                    (Join-Path $frontendDir 'package-lock.json'))) {
-    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
-        throw "No se encontro la herramienta requerida: $file"
-    }
+if (-not (Test-Path -LiteralPath "$javaHome\bin\java.exe" -PathType Leaf)) {
+    throw "No se encontro Java: $javaHome\bin\java.exe"
 }
 $env:JAVA_HOME = $javaHome
-$env:PATH = "$javaHome\bin;$mavenHome\bin;$nodeHome;$env:PATH"
+$env:PATH = "$javaHome\bin;$env:PATH"
 
 $serverPort = 8083
 if (-not [string]::IsNullOrWhiteSpace($env:SERVER_PORT)) {
@@ -43,40 +36,15 @@ $env:SPRING_PROFILES_ACTIVE = 'dev'
 Write-Host 'Spring profile: dev'
 Write-Host 'Base de datos: H2; no se requiere Docker.'
 Write-Host "Aplicacion completa: http://localhost:$serverPort"
-Write-Host 'Compilando Angular en modo production...'
-Push-Location $frontendDir
-try {
-    if (-not (Test-Path -LiteralPath (Join-Path $frontendDir 'node_modules') -PathType Container)) {
-        & "$nodeHome\npm.cmd" ci
-        if ($LASTEXITCODE -ne 0) { throw "npm ci fallo con codigo $LASTEXITCODE." }
-    }
-    & "$nodeHome\npm.cmd" run build -- --configuration production
-    if ($LASTEXITCODE -ne 0) { throw "Build Angular fallo con codigo $LASTEXITCODE." }
-} finally {
-    Pop-Location
-}
-if (-not (Test-Path -LiteralPath (Join-Path $frontendBrowserDir 'index.html') -PathType Leaf)) {
-    throw 'No se encontro frontend\dist\frontend\browser\index.html.'
-}
+Write-Host 'Ejecutando JAR compilado con Java 21, sin recompilar...'
 
-Write-Host 'Copiando build Angular a backend\src\main\resources\public...'
-if (Test-Path -LiteralPath $publicDir -PathType Container) {
-    Remove-Item -LiteralPath $publicDir -Recurse -Force
-}
-New-Item -ItemType Directory -Path $publicDir | Out-Null
-Get-ChildItem -LiteralPath $frontendBrowserDir -Force |
-    Copy-Item -Destination $publicDir -Recurse -Force
-Write-Host 'Limpiando y arrancando Spring Boot con Java 21 y Maven 3.9.11...'
-
-Push-Location (Join-Path $repoRoot 'backend')
+Push-Location $backendDir
 $backendJob = $null
 try {
-    & "$mavenHome\bin\mvn.cmd" -B clean
-    if ($LASTEXITCODE -ne 0) { throw "Maven clean fallo con codigo $LASTEXITCODE." }
-    $backendJob = Start-Job -ArgumentList (Get-Location).Path, "$mavenHome\bin\mvn.cmd" -ScriptBlock {
-        param($backendDir, $mavenCommand)
+    $backendJob = Start-Job -ArgumentList $backendDir, "$javaHome\bin\java.exe", $backendJar -ScriptBlock {
+        param($backendDir, $javaCommand, $jarPath)
         Set-Location -LiteralPath $backendDir
-        & $mavenCommand -B spring-boot:run
+        & $javaCommand -jar $jarPath
         if ($LASTEXITCODE -ne 0) { throw "Backend finalizo con codigo $LASTEXITCODE." }
     }
     $applicationUrl = "http://localhost:$serverPort"

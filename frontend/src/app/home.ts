@@ -1,6 +1,6 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
-import { Router, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { finalize } from 'rxjs';
 import { AuthService } from './auth.service';
 import { apiError } from './api-error';
@@ -14,6 +14,8 @@ import { PersonalFields, personalForm } from './personal-fields';
 export class Home {
   readonly auth = inject(AuthService);
   private readonly router = inject(Router);
+  private readonly route = inject(ActivatedRoute);
+  readonly isRegistration = this.route.snapshot.data['registration'] === true;
   readonly busy = signal(false);
   readonly error = signal('');
   readonly success = signal('');
@@ -25,7 +27,9 @@ export class Home {
     personal: personalForm()
   });
   readonly standardForm = new FormGroup({
-    dni: new FormControl('', { nonNullable: true, validators: [Validators.required, Validators.pattern(/^\d{8}$/)] })
+    dni: new FormControl(this.route.snapshot.queryParamMap.get('dni') ?? '', {
+      nonNullable: true, validators: [Validators.required, Validators.pattern(/^\d{8}$/)]
+    })
   });
   readonly adminForm = new FormGroup({
     username: new FormControl('', { nonNullable: true, validators: [Validators.required, Validators.maxLength(40)] }),
