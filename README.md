@@ -5,18 +5,19 @@ de `identipat-ia`. Sin IA, PostgreSQL, RHSSO ni Keycloak.
 
 ## Herramientas
 
-| Herramienta | Version / ruta |
+| Herramienta | Version / configuracion |
 | --- | --- |
-| Java | 21.0.1+12, `D:\Elvis\JDKs\jdk-21.0.1.12-hotspot` |
-| Maven | 3.9.11, `D:\Elvis\MAVEN\apache-maven-3.9.11` |
-| Node.js | 24.8.0, `D:\Elvis\node-v24.8.0-win-x64` |
+| Java | 21.0.1+12, configurado mediante `JAVA_HOME` |
+| Maven | 3.9.11, disponible en `PATH` |
+| Node.js | 24.8.0, disponible en `PATH` |
 | Spring Boot | 3.2.12 |
 | Angular core / CLI-build | 20.3.29 / 20.3.34 |
 | TypeScript | 5.9.3 |
 
 Se mantienen las versiones de framework del proyecto guia. Excepciones acordadas:
 su wrapper usa Maven 3.9.16 y su CI Node 24.11.0; este POC usa las instalaciones
-locales indicadas arriba. Los scripts no cambian variables permanentes del sistema.
+disponibles en el entorno. Los scripts leen Java desde `JAVA_HOME` y Maven/Node
+desde `PATH`; no modifican esas variables.
 
 ## Ejecutar
 
@@ -204,15 +205,14 @@ Los errores se muestran en la UI.
 ## Validar
 
 ```powershell
-$env:JAVA_HOME = 'D:\Elvis\JDKs\jdk-21.0.1.12-hotspot'
+# Configura JAVA_HOME y agrega Maven y Node.js al PATH del entorno.
 Push-Location .\backend
 try {
-    & 'D:\Elvis\MAVEN\apache-maven-3.9.11\bin\mvn.cmd' -B verify
+    mvn -B verify
     if ($LASTEXITCODE -ne 0) { throw 'Maven verify fallo.' }
 } finally {
     Pop-Location
 }
-$env:PATH = 'D:\Elvis\node-v24.8.0-win-x64;' + $env:PATH
 $env:CHROME_BIN = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 Push-Location .\frontend
 try {

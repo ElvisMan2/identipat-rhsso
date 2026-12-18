@@ -11,12 +11,14 @@ Write-Host 'IDENTIPAT POC - Backend DEV (PowerShell 5.1)'
 if (-not (Test-Path -LiteralPath $backendJar -PathType Leaf)) {
     throw 'No se encontro el JAR. Ejecuta primero scripts\build-project-ps51.ps1.'
 }
-$javaHome = 'D:\Elvis\JDKs\jdk-21.0.1.12-hotspot'
-if (-not (Test-Path -LiteralPath "$javaHome\bin\java.exe" -PathType Leaf)) {
-    throw "No se encontro Java: $javaHome\bin\java.exe"
+$javaHome = $env:JAVA_HOME
+if ([string]::IsNullOrWhiteSpace($javaHome)) {
+    throw 'JAVA_HOME no esta configurado en el entorno.'
 }
-$env:JAVA_HOME = $javaHome
-$env:PATH = "$javaHome\bin;$env:PATH"
+$javaCommand = Join-Path (Join-Path $javaHome 'bin') 'java.exe'
+if (-not (Test-Path -LiteralPath $javaCommand -PathType Leaf)) {
+    throw "No se encontro Java en JAVA_HOME: $javaCommand"
+}
 
 $serverPort = 8083
 if (-not [string]::IsNullOrWhiteSpace($env:SERVER_PORT)) {
@@ -41,7 +43,7 @@ Write-Host 'Ejecutando JAR compilado con Java 21, sin recompilar...'
 Push-Location $backendDir
 $backendJob = $null
 try {
-    $backendJob = Start-Job -ArgumentList $backendDir, "$javaHome\bin\java.exe", $backendJar -ScriptBlock {
+    $backendJob = Start-Job -ArgumentList $backendDir, $javaCommand, $backendJar -ScriptBlock {
         param($backendDir, $javaCommand, $jarPath)
         Set-Location -LiteralPath $backendDir
         & $javaCommand -jar $jarPath

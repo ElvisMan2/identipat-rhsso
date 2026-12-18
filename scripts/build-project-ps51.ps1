@@ -4,9 +4,6 @@ if (Test-Path Variable:\PSNativeCommandUseErrorActionPreference) {
 }
 
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$javaHome = 'D:\Elvis\JDKs\jdk-21.0.1.12-hotspot'
-$mavenHome = 'D:\Elvis\MAVEN\apache-maven-3.9.11'
-$nodeHome = 'D:\Elvis\node-v24.8.0-win-x64'
 $backendDir = Join-Path $repoRoot 'backend'
 $frontendDir = Join-Path $repoRoot 'frontend'
 $frontendBrowserDir = Join-Path $frontendDir 'dist\frontend\browser'
@@ -14,23 +11,36 @@ $publicDir = Join-Path $backendDir 'src\main\resources\public'
 $backendJar = Join-Path $backendDir 'target\identipat-poc-0.0.1-SNAPSHOT.jar'
 
 Write-Host 'IDENTIPAT POC - Compilacion completa (PowerShell 5.1)'
-foreach ($file in @("$javaHome\bin\java.exe", "$mavenHome\bin\mvn.cmd", "$nodeHome\npm.cmd",
+$javaHome = $env:JAVA_HOME
+if ([string]::IsNullOrWhiteSpace($javaHome)) {
+    throw 'JAVA_HOME no esta configurado en el entorno.'
+}
+$javaCommand = Join-Path (Join-Path $javaHome 'bin') 'java.exe'
+$mavenCommandInfo = Get-Command -Name 'mvn.cmd' -CommandType Application -ErrorAction SilentlyContinue
+if (-not $mavenCommandInfo) {
+    throw 'No se encontro mvn.cmd en PATH. Agrega Maven al PATH del entorno.'
+}
+$mavenCommand = $mavenCommandInfo.Path
+$npmCommandInfo = Get-Command -Name 'npm.cmd' -CommandType Application -ErrorAction SilentlyContinue
+if (-not $npmCommandInfo) {
+    throw 'No se encontro npm.cmd en PATH. Agrega Node.js al PATH del entorno.'
+}
+$npmCommand = $npmCommandInfo.Path
+foreach ($file in @($javaCommand, $mavenCommand, $npmCommand,
                     (Join-Path $backendDir 'pom.xml'), (Join-Path $frontendDir 'package-lock.json'))) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
         throw "No se encontro el archivo requerido: $file"
     }
 }
-$env:JAVA_HOME = $javaHome
-$env:PATH = "$javaHome\bin;$mavenHome\bin;$nodeHome;$env:PATH"
 
 Write-Host 'Compilando Angular en modo production...'
 Push-Location $frontendDir
 try {
     if (-not (Test-Path -LiteralPath (Join-Path $frontendDir 'node_modules') -PathType Container)) {
-        & "$nodeHome\npm.cmd" ci
+        & $npmCommand ci
         if ($LASTEXITCODE -ne 0) { throw "npm ci fallo con codigo $LASTEXITCODE." }
     }
-    & "$nodeHome\npm.cmd" run build -- --configuration production
+    & $npmCommand run build -- --configuration production
     if ($LASTEXITCODE -ne 0) { throw "Build Angular fallo con codigo $LASTEXITCODE." }
 } finally {
     Pop-Location
@@ -50,7 +60,7 @@ Get-ChildItem -LiteralPath $frontendBrowserDir -Force |
 Write-Host 'Compilando, probando y empaquetando backend con Angular incluido...'
 Push-Location $backendDir
 try {
-    & "$mavenHome\bin\mvn.cmd" -B clean package
+    & $mavenCommand -B clean package
     if ($LASTEXITCODE -ne 0) { throw "Maven clean package fallo con codigo $LASTEXITCODE." }
 } finally {
     Pop-Location
