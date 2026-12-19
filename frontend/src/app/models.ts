@@ -17,12 +17,6 @@ export interface Registration extends PersonalData {
   dni: string;
 }
 
-export interface AdminLoginResponse {
-  tokenType: 'Bearer';
-  accessToken: string;
-  expiresAt: string;
-}
-
 export interface PasswordUpdate {
   currentPassword: string;
   newPassword: string;

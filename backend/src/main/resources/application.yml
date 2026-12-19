@@ -17,11 +17,30 @@ spring:
   jackson:
     deserialization:
       fail-on-unknown-properties: true
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${RHSSO_ISSUER_URI}
+          jwk-set-uri: ${RHSSO_JWK_SET_URI}
 
 app:
   # Claves publicas de demostracion: exclusivamente para pruebas locales.
   jwt-secret: ${JWT_SECRET:identipat-poc-public-demo-jwt-key-not-for-production}
   session-pepper: ${SESSION_PEPPER:identipat-poc-public-demo-session-pepper-not-for-production}
   session-duration: PT1H
-  cookie-secure: false
-  allowed-origin: http://localhost:4201
+  cookie-secure: ${COOKIE_SECURE:true}
+  allowed-origin: ${CORS_ALLOWED_ORIGINS:http://localhost:4201}
+
+seguridad:
+  rhsso:
+    token-uri: ${RHSSO_TOKEN_URI}
+    client-id: ${RHSSO_CLIENT_ID:CLI_appIdentipat}
+    client-secret: ${RHSSO_CLIENT_SECRET}
+    required-role: ${RHSSO_REQUIRED_ROLE:ROL_appIdentipat}
+  recaptcha:
+    verify-url: https://www.google.com/recaptcha/api/siteverify
+    site-key: ${RECAPTCHA_SITE_KEY}
+    secret-key: ${RECAPTCHA_SECRET_KEY}
+    min-score: ${RECAPTCHA_MIN_SCORE:0.5}
+    action: iniciar_sesion_identipat

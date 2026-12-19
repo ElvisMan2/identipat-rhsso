@@ -28,6 +28,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -38,9 +39,18 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:flows;DB_CLOSE_DELAY=-1",
         "app.jwt-secret=test-signing-key-with-at-least-32-bytes",
-        "app.session-pepper=test-session-pepper-with-at-least-32-bytes"
+        "app.session-pepper=test-session-pepper-with-at-least-32-bytes",
+        "spring.security.oauth2.resourceserver.jwt.issuer-uri=https://rhsso.example.test/auth/realms/test",
+        "spring.security.oauth2.resourceserver.jwt.jwk-set-uri=https://rhsso.example.test/auth/realms/test/certs",
+        "seguridad.rhsso.token-uri=https://rhsso.example.test/auth/realms/test/token",
+        "seguridad.rhsso.client-id=CLI_appIdentipat",
+        "seguridad.rhsso.client-secret=test-rhsso-client-secret",
+        "seguridad.rhsso.required-role=ROL_appIdentipat",
+        "seguridad.recaptcha.site-key=test-site-key",
+        "seguridad.recaptcha.secret-key=test-recaptcha-secret"
 })
 @AutoConfigureMockMvc
+@WithMockUser(authorities = "ROL_appIdentipat")
 class UserFlowsTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;
@@ -143,14 +153,16 @@ class UserFlowsTest {
 
     @Test
     void adminUsesPasswordAndJwtAndAcceptsUsernameOrDni() throws Exception {
-        String token = adminToken("admin", "admin123");
-        mvc.perform(get("/api/profile").header("Authorization", "Bearer " + token))
+        Cookie token = adminToken("admin", "admin123");
+        mvc.perform(get("/api/profile").cookie(token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.dni").value("11111111"))
                 .andExpect(jsonPath("$.role").value("ADMIN"));
-        assertThat(adminToken("11111111", "admin123")).isNotBlank();
-        mvc.perform(json(post("/api/auth/admin/login"), Map.of("username", "admin", "password", "wrong")))
+        assertThat(adminToken("11111111", "admin123")).isNotNull();
+        mvc.perform(json(post("/api/auth/admin/login").with(csrf()),
+                Map.of("username", "admin", "password", "wrong")))
                 .andExpect(status().isUnauthorized());
-        mvc.perform(json(post("/api/auth/admin/login"), Map.of("username", "user123", "password", "admin123")))
+        mvc.perform(json(post("/api/auth/admin/login").with(csrf()),
+                Map.of("username", "user123", "password", "admin123")))
                 .andExpect(status().isUnauthorized());
         assertThat(passwords.matches("admin123", users.findByUsername("admin").orElseThrow().getPasswordHash())).isTrue();
     }
@@ -169,7 +181,7 @@ class UserFlowsTest {
         mvc.perform(json(post("/api/auth/standard/login").with(csrf()), Map.of("dni", "user123")))
                 .andExpect(status().isBadRequest());
         mvc.perform(put("/api/admin/profile/password").cookie(session).contentType(MediaType.APPLICATION_JSON)
-                .content("{}")).andExpect(status().isUnauthorized());
+                .content("{}")).andExpect(status().isForbidden());
     }
 
     @Test
@@ -213,15 +225,10 @@ class UserFlowsTest {
     void invalidAndExpiredCredentialsDoNotExposeProfilesOrFallBackToCookie() throws Exception {
         mvc.perform(get("/api/profile")).andExpect(status().isUnauthorized());
         Cookie session = standardCookie("22222222");
-        String token = adminToken("admin", "admin123");
-        mvc.perform(get("/api/profile").cookie(session).header("Authorization", "Bearer invalid"))
-                .andExpect(status().isUnauthorized());
         mvc.perform(get("/api/profile").cookie(new Cookie(SessionService.COOKIE_NAME, "invalid")))
                 .andExpect(status().isUnauthorized());
         clock.now.updateAndGet(time -> time.plus(Duration.ofHours(1)));
         mvc.perform(get("/api/profile").cookie(session)).andExpect(status().isUnauthorized());
-        mvc.perform(get("/api/profile").header("Authorization", "Bearer " + token))
-                .andExpect(status().isUnauthorized());
     }
 
     @Test
@@ -241,15 +248,14 @@ class UserFlowsTest {
     }
 
     @Test
-    void publicLoginIgnoresStaleCredentialsAndAdminLoginRevokesBrowserStandardSession() throws Exception {
+    void adminLoginRevokesBrowserStandardSession() throws Exception {
         Cookie standard = standardCookie("22222222");
-        mvc.perform(json(post("/api/auth/admin/login").cookie(standard)
-                        .header("Authorization", "Bearer stale-token"),
+        mvc.perform(json(post("/api/auth/admin/login").cookie(standard).with(csrf()),
                 Map.of("username", "admin", "password", "admin123")))
                 .andExpect(status().isOk()).andExpect(cookie().maxAge(SessionService.COOKIE_NAME, 0));
         mvc.perform(get("/api/profile").cookie(standard)).andExpect(status().isUnauthorized());
-        mvc.perform(json(post("/api/auth/register").cookie(standard).with(csrf())
-                        .header("Authorization", "Bearer stale-token"), registration("demo123", "33333333")))
+        mvc.perform(json(post("/api/auth/register").cookie(standard).with(csrf()),
+                        registration("demo123", "33333333")))
                 .andExpect(status().isCreated());
         mvc.perform(json(post("/api/auth/standard/login").cookie(standard).with(csrf()),
                 Map.of("dni", "22222222"))).andExpect(status().isCreated());
@@ -257,85 +263,92 @@ class UserFlowsTest {
 
     @Test
     void passwordChangeRequiresCurrentPasswordButExistingJwtRemainValidUntilExpiration() throws Exception {
-        String token = adminToken("admin", "admin123");
-        String anotherToken = adminToken("admin", "admin123");
+        Cookie token = adminToken("admin", "admin123");
+        Cookie anotherToken = adminToken("admin", "admin123");
         var endpoint = "/api/admin/profile/password";
-        mvc.perform(json(put(endpoint).header("Authorization", "Bearer " + token),
+        mvc.perform(json(put(endpoint).cookie(token).with(csrf()),
                 Map.of("currentPassword", "wrong", "newPassword", "newpass123", "confirmation", "newpass123")))
                 .andExpect(status().isBadRequest());
-        mvc.perform(json(put(endpoint).header("Authorization", "Bearer " + token),
+        mvc.perform(json(put(endpoint).cookie(token).with(csrf()),
                 Map.of("currentPassword", "admin123", "newPassword", "newpass123", "confirmation", "different")))
                 .andExpect(status().isBadRequest());
-        mvc.perform(json(put(endpoint).header("Authorization", "Bearer " + token),
+        mvc.perform(json(put(endpoint).cookie(token).with(csrf()),
                 Map.of("currentPassword", "admin123", "newPassword", "newpass123", "confirmation", "newpass123")))
                 .andExpect(status().isNoContent());
-        for (String old : new String[]{token, anotherToken}) {
-            mvc.perform(get("/api/profile").header("Authorization", "Bearer " + old))
+        for (Cookie old : new Cookie[]{token, anotherToken}) {
+            mvc.perform(get("/api/profile").cookie(old))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.role").value("ADMIN"));
         }
-        mvc.perform(json(post("/api/auth/admin/login"), Map.of("username", "admin", "password", "admin123")))
+        mvc.perform(json(post("/api/auth/admin/login").with(csrf()),
+                Map.of("username", "admin", "password", "admin123")))
                 .andExpect(status().isUnauthorized());
-        assertThat(adminToken("admin", "newpass123")).isNotBlank();
+        assertThat(adminToken("admin", "newpass123")).isNotNull();
         clock.now.updateAndGet(time -> time.plus(Duration.ofHours(1)));
-        for (String old : new String[]{token, anotherToken}) {
-            mvc.perform(get("/api/profile").header("Authorization", "Bearer " + old))
-                    .andExpect(status().isUnauthorized());
+        for (Cookie old : new Cookie[]{token, anotherToken}) {
+            mvc.perform(get("/api/profile").cookie(old))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(cookie().maxAge(JwtService.ADMIN_COOKIE_NAME, 0));
         }
     }
 
     @Test
     void passwordByteLimitsApplyToUnicodeAndBcryptUpperBound() throws Exception {
-        String token = adminToken("admin", "admin123");
+        Cookie token = adminToken("admin", "admin123");
         for (String password : new String[]{"short", "a".repeat(73), "\u00e9".repeat(37)}) {
-            mvc.perform(json(put("/api/admin/profile/password").header("Authorization", "Bearer " + token),
+            mvc.perform(json(put("/api/admin/profile/password").cookie(token).with(csrf()),
                     Map.of("currentPassword", "admin123", "newPassword", password, "confirmation", password)))
                     .andExpect(status().isBadRequest());
         }
         String unicode = "\u00e9".repeat(4);
-        mvc.perform(json(put("/api/admin/profile/password").header("Authorization", "Bearer " + token),
+        mvc.perform(json(put("/api/admin/profile/password").cookie(token).with(csrf()),
                 Map.of("currentPassword", "admin123", "newPassword", unicode, "confirmation", unicode)))
                 .andExpect(status().isNoContent());
-        assertThat(adminToken("admin", unicode)).isNotBlank();
+        assertThat(adminToken("admin", unicode)).isNotNull();
     }
 
     @Test
     void adminLogoutDoesNotRevokeJwtAndItsSubjectIsDniWithoutCredentialVersion() throws Exception {
-        String token = adminToken("admin", "admin123");
-        JsonNode claims = mapper.readTree(java.util.Base64.getUrlDecoder().decode(token.split("\\.")[1]));
+        Cookie token = adminToken("admin", "admin123");
+        JsonNode claims = mapper.readTree(java.util.Base64.getUrlDecoder().decode(token.getValue().split("\\.")[1]));
         assertThat(claims.get("sub").asText()).isEqualTo("11111111");
         assertThat(claims.has("version")).isFalse();
-        mvc.perform(json(put("/api/profile").header("Authorization", "Bearer " + token), profile("Admin Editado")))
+        mvc.perform(json(put("/api/profile").cookie(token).with(csrf()), profile("Admin Editado")))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.firstName").value("Admin Editado"));
-        mvc.perform(post("/api/auth/admin/logout").header("Authorization", "Bearer " + token))
-                .andExpect(status().isNoContent());
-        mvc.perform(get("/api/profile").header("Authorization", "Bearer " + token))
+        mvc.perform(post("/api/auth/admin/logout").cookie(token).with(csrf()))
+                .andExpect(status().isNoContent()).andExpect(cookie().maxAge(JwtService.ADMIN_COOKIE_NAME, 0));
+        mvc.perform(get("/api/profile").cookie(token))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.firstName").value("Admin Editado"));
-        mvc.perform(post("/api/auth/standard/logout").header("Authorization", "Bearer " + token).with(csrf()))
-                .andExpect(status().isForbidden());
-        clock.now.updateAndGet(time -> time.plus(Duration.ofHours(1)));
-        mvc.perform(get("/api/profile").header("Authorization", "Bearer " + token))
+        mvc.perform(post("/api/auth/standard/logout").cookie(token).with(csrf()))
                 .andExpect(status().isUnauthorized());
+        clock.now.updateAndGet(time -> time.plus(Duration.ofHours(1)));
+        mvc.perform(get("/api/profile").cookie(token))
+                .andExpect(status().isUnauthorized())
+                .andExpect(cookie().maxAge(JwtService.ADMIN_COOKIE_NAME, 0));
     }
 
     @Test
     void seedsDoNotResetUpdatedProfilesOrPasswords() throws Exception {
-        String token = adminToken("admin", "admin123");
-        mvc.perform(json(put("/api/profile").header("Authorization", "Bearer " + token), profile("Persistido")))
+        Cookie token = adminToken("admin", "admin123");
+        mvc.perform(json(put("/api/profile").cookie(token).with(csrf()), profile("Persistido")))
                 .andExpect(status().isOk());
-        mvc.perform(json(put("/api/admin/profile/password").header("Authorization", "Bearer " + token),
+        mvc.perform(json(put("/api/admin/profile/password").cookie(token).with(csrf()),
                 Map.of("currentPassword", "admin123", "newPassword", "newpass123", "confirmation", "newpass123")))
                 .andExpect(status().isNoContent());
         seeds.run(new DefaultApplicationArguments());
         assertThat(users.count()).isEqualTo(2);
         assertThat(users.findByUsername("admin").orElseThrow().getFirstName()).isEqualTo("Persistido");
-        assertThat(adminToken("admin", "newpass123")).isNotBlank();
+        assertThat(adminToken("admin", "newpass123")).isNotNull();
     }
 
-    private String adminToken(String username, String password) throws Exception {
-        MvcResult result = mvc.perform(json(post("/api/auth/admin/login"),
+    private Cookie adminToken(String username, String password) throws Exception {
+        MvcResult result = mvc.perform(json(post("/api/auth/admin/login").with(csrf()),
                 Map.of("username", username, "password", password)))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.tokenType").value("Bearer")).andReturn();
-        return mapper.readTree(result.getResponse().getContentAsString()).get("accessToken").asText();
+                .andExpect(status().isOk()).andExpect(jsonPath("$.expiresAt").exists()).andReturn();
+        Cookie token = result.getResponse().getCookie(JwtService.ADMIN_COOKIE_NAME);
+        assertThat(token).isNotNull();
+        assertThat(token.isHttpOnly()).isTrue();
+        assertThat(result.getResponse().getContentAsString()).doesNotContain("accessToken");
+        return token;
     }
 
     private Cookie standardCookie(String dni) throws Exception {

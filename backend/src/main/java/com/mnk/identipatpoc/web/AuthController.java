@@ -50,8 +50,8 @@ public class AuthController {
     }
 
     @PostMapping("/admin/login")
-    public LoginResponse adminLogin(@Valid @RequestBody AdminLogin body,
-                                    HttpServletRequest request, HttpServletResponse response) {
+    public SessionResponse adminLogin(@Valid @RequestBody AdminLogin body,
+                                      HttpServletRequest request, HttpServletResponse response) {
         if (body.password().getBytes(StandardCharsets.UTF_8).length > 72) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "Credenciales ADMIN invalidas.");
         }
@@ -60,7 +60,7 @@ public class AuthController {
                     new UsernamePasswordAuthenticationToken(body.username(), body.password()));
             var user = users.findByUsername(result.getName()).orElseThrow();
             sessions.close(request, response);
-            return jwt.create(user);
+            return new SessionResponse(jwt.create(user, response));
         } catch (AuthenticationException exception) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "Credenciales ADMIN invalidas.");
         }
@@ -75,8 +75,8 @@ public class AuthController {
 
     @PostMapping("/admin/logout")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void adminLogout() {
-        // JWT stateless: el cliente elimina el token; el servidor no lo revoca.
+    public void adminLogout(HttpServletResponse response) {
+        jwt.clearAdminCookie(response);
     }
 
     @PostMapping("/standard/logout")

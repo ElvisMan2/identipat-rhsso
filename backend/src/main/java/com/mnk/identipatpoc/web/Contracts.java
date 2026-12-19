@@ -30,7 +30,6 @@ public final class Contracts {
     public record PasswordUpdate(@NotBlank @Size(max = 72) String currentPassword,
                                  @NotBlank @Size(max = 72) String newPassword,
                                  @NotBlank @Size(max = 72) String confirmation) {}
-    public record LoginResponse(String tokenType, String accessToken, Instant expiresAt) {}
     public record SessionResponse(Instant expiresAt) {}
     public record CsrfResponse(String token, String headerName) {}
     public record Profile(String username, String dni, Role role, String firstName,

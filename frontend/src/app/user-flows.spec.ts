@@ -3,8 +3,10 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { Router, provideRouter } from '@angular/router';
+import { of } from 'rxjs';
 import { AuthService } from './auth.service';
 import { authInterceptor } from './auth.interceptor';
+import { SessionAuthService } from './session-auth.service';
 import { Home } from './home';
 import { ProfilePage } from './profile';
 import { Profile } from './models';
@@ -22,12 +24,12 @@ describe('Navegacion de autenticacion', () => {
   };
 
   beforeEach(() => {
-    sessionStorage.clear();
     TestBed.configureTestingModule({
       imports: [App],
       providers: [
         provideRouter(routes), provideHttpClient(withInterceptors([authInterceptor])),
-        provideHttpClientTesting()
+        provideHttpClientTesting(),
+        { provide: SessionAuthService, useValue: { ensureActiveSession: () => of(void 0), invalidate: () => {} } }
       ]
     });
     router = TestBed.inject(Router);
@@ -39,7 +41,6 @@ describe('Navegacion de autenticacion', () => {
 
   afterEach(() => {
     http.verify();
-    sessionStorage.clear();
   });
 
   function navigate(url: string): Home {
@@ -108,8 +109,9 @@ describe('Navegacion de autenticacion', () => {
       } else {
         home.adminForm.setValue({ username: 'admin', password: 'admin123' });
         home.loginAdmin();
+        csrf();
         http.expectOne('/api/auth/admin/login').flush({
-          tokenType: 'Bearer', accessToken: 'test-token', expiresAt: '2026-12-18T14:00:00Z'
+          expiresAt: '2026-12-18T14:00:00Z'
         });
       }
       tick();
@@ -128,6 +130,7 @@ describe('Navegacion de autenticacion', () => {
     const home = navigate('/');
     home.adminForm.setValue({ username: 'admin', password: 'incorrecta' });
     home.loginAdmin();
+    csrf();
     http.expectOne('/api/auth/admin/login').flush(
       { message: 'Credenciales incorrectas.' }, { status: 401, statusText: 'Unauthorized' }
     );
@@ -162,12 +165,12 @@ describe('Flujos de usuarios', () => {
   };
 
   beforeEach(() => {
-    sessionStorage.clear();
     TestBed.configureTestingModule({
       imports: [Home, ProfilePage],
       providers: [
         provideRouter([]), provideHttpClient(withInterceptors([authInterceptor])),
-        provideHttpClientTesting()
+        provideHttpClientTesting(),
+        { provide: SessionAuthService, useValue: { ensureActiveSession: () => of(void 0), invalidate: () => {} } }
       ]
     });
     auth = TestBed.inject(AuthService);
@@ -177,7 +180,6 @@ describe('Flujos de usuarios', () => {
 
   afterEach(() => {
     http.verify();
-    sessionStorage.clear();
   });
 
   function csrf(): void {
@@ -185,51 +187,45 @@ describe('Flujos de usuarios', () => {
   }
 
   it('inicia STANDARD solo por DNI y CSRF sin JWT ni contrasena', () => {
-    auth.token.set('old-admin-token');
     auth.loginStandard('22222222').subscribe();
     csrf();
     const login = http.expectOne('/api/auth/standard/login');
     expect(login.request.body).toEqual({ dni: '22222222' });
     expect(login.request.headers.get('X-XSRF-TOKEN')).toBe('csrf-value');
     expect(login.request.headers.has('Authorization')).toBeFalse();
+    expect(login.request.withCredentials).toBeTrue();
     login.flush({ expiresAt: '2026-12-18T14:00:00Z' });
-    expect(auth.token()).toBe('');
+    expect(auth.profile()).toBeNull();
   });
 
-  it('guarda JWT ADMIN, lo envia al perfil y lo elimina tras logout', () => {
+  it('usa la cookie HttpOnly para ADMIN sin exponer el JWT al frontend', () => {
     auth.loginAdmin('admin', 'admin123').subscribe();
+    csrf();
     http.expectOne('/api/auth/admin/login').flush({
-      tokenType: 'Bearer', accessToken: 'test-token', expiresAt: '2026-12-18T14:00:00Z'
+      expiresAt: '2026-12-18T14:00:00Z'
     });
-    expect(sessionStorage.getItem('identipat.poc.adminToken')).toBe('test-token');
+    expect(sessionStorage.length).toBe(0);
     auth.loadProfile().subscribe();
     const request = http.expectOne('/api/profile');
-    expect(request.request.headers.get('Authorization')).toBe('Bearer test-token');
+    expect(request.request.headers.has('Authorization')).toBeFalse();
+    expect(request.request.withCredentials).toBeTrue();
     request.flush({ ...profile, role: 'ADMIN' });
     auth.logout().subscribe();
+    csrf();
     const logout = http.expectOne('/api/auth/admin/logout');
-    expect(logout.request.headers.get('Authorization')).toBe('Bearer test-token');
+    expect(logout.request.headers.has('Authorization')).toBeFalse();
     logout.flush(null);
     expect(auth.profile()).toBeNull();
-    expect(sessionStorage.getItem('identipat.poc.adminToken')).toBeNull();
-  });
-
-  it('restaura el JWT almacenado al recargar', () => {
-    TestBed.resetTestingModule();
-    sessionStorage.setItem('identipat.poc.adminToken', 'restored-token');
-    TestBed.configureTestingModule({
-      providers: [provideHttpClient(), provideHttpClientTesting()]
-    });
-    expect(TestBed.inject(AuthService).token()).toBe('restored-token');
   });
 
   it('expone expiracion y elimina identidad sin ocultar el error HTTP', () => {
-    auth.token.set('expired');
+    spyOnProperty(TestBed.inject(Router), 'url', 'get').and.returnValue('/perfil');
+    auth.profile.set(profile);
     let status = 0;
     auth.loadProfile().subscribe({ error: (error) => { status = error.status; } });
     http.expectOne('/api/profile').flush({ message: 'Vencido' }, { status: 401, statusText: 'Unauthorized' });
     expect(status).toBe(401);
-    expect(auth.token()).toBe('');
+    expect(auth.profile()).toBeNull();
     expect(auth.notice()).toContain('ha vencido');
   });
 
@@ -276,7 +272,6 @@ describe('Flujos de usuarios', () => {
 
   it('muestra contrasena solo ADMIN y valida bytes UTF-8 y confirmacion antes de enviarla', () => {
     auth.profile.set({ ...profile, role: 'ADMIN' });
-    auth.token.set('admin-token');
     const fixture = TestBed.createComponent(ProfilePage);
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Cambiar contrasena');
@@ -294,10 +289,12 @@ describe('Flujos de usuarios', () => {
       currentPassword: 'admin123', newPassword: '\u00e9'.repeat(4), confirmation: '\u00e9'.repeat(4)
     });
     fixture.componentInstance.changePassword();
+    csrf();
     const request = http.expectOne('/api/admin/profile/password');
-    expect(request.request.headers.get('Authorization')).toBe('Bearer admin-token');
+    expect(request.request.headers.has('Authorization')).toBeFalse();
+    expect(request.request.withCredentials).toBeTrue();
     request.flush(null);
-    expect(auth.token()).toBe('');
+    expect(auth.profile()).toBeNull();
     expect(auth.notice()).toContain('Contrasena actualizada');
   });
 });

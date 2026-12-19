@@ -3,6 +3,8 @@ if (Test-Path Variable:\PSNativeCommandUseErrorActionPreference) {
     $PSNativeCommandUseErrorActionPreference = $false
 }
 
+. (Join-Path $PSScriptRoot 'load-env-ps51.ps1')
+
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $backendDir = Join-Path $repoRoot 'backend'
 $backendJar = Join-Path $backendDir 'target\identipat-poc-0.0.1-SNAPSHOT.jar'
@@ -37,7 +39,7 @@ if ($listeners.Count -gt 0) {
 $env:SPRING_PROFILES_ACTIVE = 'dev'
 Write-Host 'Spring profile: dev'
 Write-Host 'Base de datos: H2; no se requiere Docker.'
-Write-Host "Aplicacion completa: http://localhost:$serverPort"
+Write-Host "Aplicacion completa: http://localhost:$serverPort/"
 Write-Host 'Ejecutando JAR compilado con Java 21, sin recompilar...'
 
 Push-Location $backendDir
@@ -49,24 +51,31 @@ try {
         & $javaCommand -jar $jarPath
         if ($LASTEXITCODE -ne 0) { throw "Backend finalizo con codigo $LASTEXITCODE." }
     }
-    $applicationUrl = "http://localhost:$serverPort"
+    $applicationUrl = "http://localhost:$serverPort/"
+    $healthCheckUrl = "http://127.0.0.1:$serverPort/"
     $deadline = [DateTime]::UtcNow.AddSeconds(120)
-    $browserOpened = $false
+    $serverReady = $false
+    $browserLaunchAttempted = $false
     while ($backendJob.State -in @('NotStarted', 'Running') -or $backendJob.HasMoreData) {
         Receive-Job -Job $backendJob -ErrorAction Stop
-        if (-not $browserOpened -and $backendJob.State -eq 'Running') {
+        if (-not $browserLaunchAttempted -and $backendJob.State -eq 'Running') {
             $page = $null
             try {
-                $page = Invoke-WebRequest -Uri $applicationUrl -UseBasicParsing -TimeoutSec 2
+                $page = Invoke-WebRequest -Uri $healthCheckUrl -UseBasicParsing -TimeoutSec 2
             } catch [System.Net.WebException] {
                 if ([DateTime]::UtcNow -ge $deadline) {
-                    throw "El backend no respondio en $applicationUrl en 120 segundos."
+                    throw "El backend no respondio en $healthCheckUrl en 120 segundos."
                 }
             }
             if ($page -and $page.StatusCode -eq 200 -and $page.Content -match '<app-root>') {
                 Write-Host "Backend listo. Abriendo $applicationUrl en el navegador..."
-                Start-Process -FilePath $applicationUrl
-                $browserOpened = $true
+                $serverReady = $true
+                $browserLaunchAttempted = $true
+                try {
+                    Start-Process -FilePath $applicationUrl -ErrorAction Stop
+                } catch {
+                    Write-Warning "El backend esta listo en $applicationUrl, pero no se pudo abrir el navegador: $($_.Exception.Message)"
+                }
             } elseif ([DateTime]::UtcNow -ge $deadline) {
                 throw "El backend no sirvio Angular en $applicationUrl en 120 segundos."
             }
@@ -76,7 +85,7 @@ try {
     if ($backendJob.State -eq 'Failed') {
         throw "Fallo el proceso del backend: $($backendJob.ChildJobs[0].JobStateInfo.Reason)"
     }
-    if (-not $browserOpened) { throw 'El backend finalizo antes de servir Angular.' }
+    if (-not $serverReady) { throw 'El backend finalizo antes de servir Angular.' }
 } finally {
     if ($backendJob) {
         if ($backendJob.State -in @('NotStarted', 'Running')) { Stop-Job -Job $backendJob }

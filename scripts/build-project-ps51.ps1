@@ -3,6 +3,8 @@ if (Test-Path Variable:\PSNativeCommandUseErrorActionPreference) {
     $PSNativeCommandUseErrorActionPreference = $false
 }
 
+. (Join-Path $PSScriptRoot 'load-env-ps51.ps1')
+
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $backendDir = Join-Path $repoRoot 'backend'
 $frontendDir = Join-Path $repoRoot 'frontend'
@@ -16,16 +18,30 @@ if ([string]::IsNullOrWhiteSpace($javaHome)) {
     throw 'JAVA_HOME no esta configurado en el entorno.'
 }
 $javaCommand = Join-Path (Join-Path $javaHome 'bin') 'java.exe'
-$mavenCommandInfo = Get-Command -Name 'mvn.cmd' -CommandType Application -ErrorAction SilentlyContinue
-if (-not $mavenCommandInfo) {
-    throw 'No se encontro mvn.cmd en PATH. Agrega Maven al PATH del entorno.'
+$mavenCommand = $null
+if (-not [string]::IsNullOrWhiteSpace($env:MAVEN_HOME)) {
+    $mavenCommand = Join-Path (Join-Path $env:MAVEN_HOME 'bin') 'mvn.cmd'
 }
-$mavenCommand = $mavenCommandInfo.Path
-$npmCommandInfo = Get-Command -Name 'npm.cmd' -CommandType Application -ErrorAction SilentlyContinue
-if (-not $npmCommandInfo) {
-    throw 'No se encontro npm.cmd en PATH. Agrega Node.js al PATH del entorno.'
+if ([string]::IsNullOrWhiteSpace($mavenCommand) -or
+    -not (Test-Path -LiteralPath $mavenCommand -PathType Leaf)) {
+    $mavenCommandInfo = Get-Command -Name 'mvn.cmd' -CommandType Application -ErrorAction SilentlyContinue
+    if ($mavenCommandInfo) { $mavenCommand = $mavenCommandInfo.Path }
 }
-$npmCommand = $npmCommandInfo.Path
+$npmCommand = $null
+if (-not [string]::IsNullOrWhiteSpace($env:NODE_HOME)) {
+    $npmCommand = Join-Path $env:NODE_HOME 'npm.cmd'
+}
+if ([string]::IsNullOrWhiteSpace($npmCommand) -or
+    -not (Test-Path -LiteralPath $npmCommand -PathType Leaf)) {
+    $npmCommandInfo = Get-Command -Name 'npm.cmd' -CommandType Application -ErrorAction SilentlyContinue
+    if ($npmCommandInfo) { $npmCommand = $npmCommandInfo.Path }
+}
+if ([string]::IsNullOrWhiteSpace($mavenCommand)) {
+    throw 'No se encontro mvn.cmd. Configura MAVEN_HOME o agrega Maven al PATH.'
+}
+if ([string]::IsNullOrWhiteSpace($npmCommand)) {
+    throw 'No se encontro npm.cmd. Configura NODE_HOME o agrega Node.js al PATH.'
+}
 foreach ($file in @($javaCommand, $mavenCommand, $npmCommand,
                     (Join-Path $backendDir 'pom.xml'), (Join-Path $frontendDir 'package-lock.json'))) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
